@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>APIPilot - API 调试 & Mock 工具</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <style>
+        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
+        .method-get { color: #10B981; } .method-post { color: #3B82F6; }
+        .method-put { color: #F59E0B; } .method-delete { color: #EF4444; }
+        .method-patch { color: #8B5CF6; } .method-head { color: #6B7280; }
+        .method-options { color: #EC4899; }
+        .status-2xx { color: #10B981; } .status-3xx { color: #3B82F6; }
+        .status-4xx { color: #F59E0B; } .status-5xx { color: #EF4444; }
+        pre { white-space: pre-wrap; word-break: break-all; }
+        .json-key { color: #3B82F6; } .json-string { color: #10B981; }
+        .json-number { color: #F59E0B; } .json-boolean { color: #8B5CF6; }
+        .json-null { color: #6B7280; }
+        .tab-btn { transition: all 0.15s; }
+        .tab-btn.active { border-bottom: 2px solid #3B82F6; color: #3B82F6; }
+        textarea, input { outline: none; }
+        textarea:focus, input:focus, select:focus { border-color: #3B82F6; }
+        ::-webkit-scrollbar { width: 5px; height: 5px; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+        .sidebar-item:hover { background: #f1f5f9; }
+        .sidebar-item.active { background: #EFF6FF; color: #3B82F6; }
+    </style>
+</head>
+<body class="bg-slate-100 h-screen flex flex-col overflow-hidden">
+    <div id="app" class="flex flex-col h-full">
+        
+        <!-- Header -->
+        <header class="bg-slate-900 text-white px-4 py-2 flex items-center justify-between flex-shrink-0">
+            <div class="flex items-center gap-3">
+                <span class="text-lg font-bold tracking-tight">🚀 APIPilot</span>
+                <span class="text-slate-400 text-xs">v1.0</span>
+            </div>
+            <div class="flex items-center gap-3 text-sm">
+                <span v-if="activeEnv" class="text-slate-400">环境: <span class="text-green-400">{{ activeEnv.name }}</span></span>
+                <span v-if="stats" class="text-slate-500">{{ stats.total_requests }} 请求</span>
+                <span class="text-slate-400">·</span>
+                <span class="text-slate-400">{{ connected ? '🟢' : '🔴' }} API</span>
+                <a href="http://localhost:8030/docs" target="_blank" class="text-slate-400 hover:text-white ml-2">📖 Docs</a>
+            </div>
+        </header>
+
+        <!-- Main Layout -->
+        <div class="flex flex-1 overflow-hidden">
+            
+            <!-- Left Sidebar -->
+            <aside class="w-56 bg-white border-r flex flex-col flex-shrink-0">
+                <!-- Sidebar Tabs -->
+                <div class="flex border-b">
+                    <button v-for="tab in ['Collections', 'History', 'Mocks', 'Env']" :key="tab"
+                            @click="sidebarTab = tab"
+                            :class="sidebarTab === tab ? 'border-b-2 border-blue-500 text-blue-600' : 'text-slate-500'"
+                            class="flex-1 py-2 text-xs font-medium">
+                        {{ tab === 'Collections' ? '📂' : tab === 'History' ? '📜' : tab === 'Mocks' ? '🎭' : '🌍' }}
+                        {{ tab }}
+                    </button>
+                </div>
+
+                <!-- Sidebar Content -->
+                <div class="flex-1 overflow-y-auto p-2">
+                    
+                    <!-- Collections -->
+                    <div v-if="sidebarTab === 'Collections'">
+                        <button @click="showNewCollection = true" class="w-full text-left px-3 py-2 text-sm text-blue-500 hover:bg-blue-50 rounded flex items-center gap-1">
+                            + 新建集合
+                        </button>
+                        <div v-for="coll in collections" :key="coll.id" class="mb-1">
+                            <div @click="toggleCollection(coll.id)" class="flex items-center gap-2 px-3 py-2 text-sm rounded cursor-pointer hover:bg-slate-50">
+                                <span>{{ expandedCollections.includes(coll.id) ? '📂' : '📁' }}</span>
+                                <span class="flex-1 truncate">{{ coll.name }}</span>
+                                <span class="text-xs text-slate-400">{{ coll.requests_count }}</span>
+                            </div>
+                            <div v-if="expandedCollections.includes(coll.id)" class="ml-4">
+                                <div v-for="req in getCollectionRequests(coll.id)" :key="req.id"
+                                     @click="loadRequest(req)"
+                                     class="flex items-center gap-2 px-3 py-1.5 text-xs rounded cursor-pointer hover:bg-slate-100">
+                                    <span :class="'method-' + req.method.toLowerCase()" class="font-mono font-bold">{{ req.method.substring(0,3) }}</span>
+                                    <span class="truncate">{{ req.name }}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- History -->
+                    <div v-if="sidebarTab === 'History'">
+                        <button @click="loadHistory" class="w-full text-left px-3 py-2 text-sm text-slate-500 hover:bg-slate-50 rounded">
+                            🔄 刷新
+                        </button>
+                        <div v-for="h in history" :key="h.id"
+                             @click="loadHistoryDetail(h.id)"
+                             class="flex items-center gap-2 px-3 py-2 text-xs rounded cursor-pointer hover:bg-slate-100">
+                            <span :class="'method-' + h.method.toLowerCase()" class="font-mono font-bold w-8">{{ h.method.substring(0,3) }}</span>
+                            <span class="flex-1 truncate text-slate-600">{{ h.url }}</span>
+                            <span :class="getStatusClass(h.status_code)" class="font-bold">{{ h.status_code }}</span>
+                        </div>
+                        <div v-if="!history.length" class="text-center text-slate-400 text-xs py-4">暂无历史</div>
+                    </div>
+
+                    <!-- Mocks -->
+                    <div v-if="sidebarTab === 'Mocks'">
+                        <button @click="showNewMock = true" class="w-full text-left px-3 py-2 text-sm text-blue-500 hover:bg-blue-50 rounded flex items-center gap-1">
+                            + 新建 Mock
+                        </button>
+                        <div v-for="mock in mockRules" :key="mock.id"
+                             class="flex items-center gap-2 px-3 py-2 text-xs rounded cursor-pointer hover:bg-slate-100"
+                             :class="mock.is_active ? '' : 'opacity-50'">
+                            <span :class="'method-' + mock.method.toLowerCase()" class="font-mono font-bold w-6">{{ mock.method.substring(0,3) }}</span>
+                            <span class="flex-1 truncate">{{ mock.path_pattern }}</span>
+                            <span class="text-slate-400">{{ mock.hit_count }}次</span>
+                            <button @click="toggleMock(mock)" class="text-slate-400 hover:text-blue-500">{{ mock.is_active ? '⏸' : '▶' }}</button>
+                        </div>
+                        <div v-if="mockRules.length" class="mt-3 px-3 py-2 bg-slate-50 rounded text-xs text-slate-500">
+                            Mock 地址: <code class="text-blue-600">/mock/path</code>
+                        </div>
+                    </div>
+
+                    <!-- Environments -->
+                    <div v-if="sidebarTab === 'Env'">
+                        <button @click="showNewEnv = true" class="w-full text-left px-3 py-2 text-sm text-blue-500 hover:bg-blue-50 rounded flex items-center gap-1">
+                            + 新建环境
+                        </button>
+                        <div v-for="env in environments" :key="env.id"
+                             class="flex items-center gap-2 px-3 py-2 text-sm rounded cursor-pointer hover:bg-slate-100"
+                             :class="env.is_active ? 'bg-green-50' : ''">
+                            <span>{{ env.is_active ? '🟢' : '⚪' }}</span>
+                            <span class="flex-1" @click="setActiveEnv(env)">{{ env.name }}</span>
+                            <button @click="editEnv(env)" class="text-slate-400 text-xs">✏️</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Stats -->
+                <div class="border-t p-3 text-xs text-slate-500 bg-slate-50">
+                    <div>集合: {{ stats?.total_collections || 0 }}</div>
+                    <div>Mock: {{ stats?.active_mock_rules || 0 }}/{{ stats?.total_mock_rules || 0 }}</div>
+                </div>
+            </aside>
+
+            <!-- Main Content -->
+            <main class="flex-1 flex flex-col overflow-hidden">
+                
+                <!-- URL Bar -->
+                <div class="bg-white border-b p-3 flex items-center gap-2 flex-shrink-0">
+                    <select v-model="currentMethod" class="border rounded px-2 py-2 font-mono font-bold text-sm w-24">
+                        <option v-for="m in methods" :key="m" :value="m">{{ m }}</option>
+                    </select>
+                    <input v-model="currentUrl" @keyup.enter="sendRequest"
+                           class="flex-1 border rounded px-3 py-2 text-sm font-mono"
+                           placeholder="输入 URL 或粘贴 {{variable}}...">
+                    <button @click="sendRequest" :disabled="loading"
+                            class="bg-blue-500 hover:bg-blue-600 disabled:bg-blue-300 text-white px-6 py-2 rounded font-medium text-sm">
+                        {{ loading ? '发送中...' : '发送' }}
+                    </button>
+                    <button @click="saveRequest" class="border rounded px-3 py-2 text-sm hover:bg-slate-50">💾 保存</button>
+                </div>
+
+                <!-- Request Tabs -->
+                <div class="bg-white border-b px-4 flex items-center justify-between">
+                    <div class="flex">
+                        <button v-for="tab in ['Params', 'Headers', 'Body', 'Auth']" :key="tab"
+                                @click="requestTab = tab"
+                                :class="requestTab === tab ? 'tab-btn active' : 'tab-btn'"
+                                class="px-4 py-2 text-sm font-medium text-slate-500">
+                            {{ tab }}
+                            <span v-if="tab === 'Params' && Object.keys(currentParams).length" class="text-xs">({{ Object.keys(currentParams).length }})</span>
+                            <span v-if="tab === 'Headers' && Object.keys(currentHeaders).length" class="text-xs">({{ Object.keys(currentHeaders).length }})</span>
+                        </button>
+                    </div>
+                    <span v-if="response" class="text-xs text-slate-400">
+                        {{ response.duration_ms }}ms · {{ formatSize(response.body_size) }}
+                    </span>
+                </div>
+
+                <!-- Request Body Editor -->
+                <div class="bg-white border-b px-4 py-2 flex-shrink-0" style="max-height: 160px; overflow-y: auto;">
+                    <!-- Params -->
+                    <div v-if="requestTab === 'Params'">
+                        <div v-for="(val, key, i) in currentParams" :key="key" class="flex items-center gap-2 mb-1">
+                            <input v-model="currentParams[key]" class="flex-1 border rounded px-2 py-1 text-xs font-mono" placeholder="参数值">
+                            <span class="text-slate-400 text-xs">=</span>
+                            <input :value="key" @change="updateParamKey(i, $event.target.value)" class="flex-1 border rounded px-2 py-1 text-xs font-mono" placeholder="参数名">
+                            <button @click="removeParam(key)" class="text-slate-400 hover:text-red-500">✕</button>
+                        </div>
+                        <button @click="addParam" class="text-xs text-blue-500">+ 添加参数</button>
+                    </div>
+
+                    <!-- Headers -->
+                    <div v-if="requestTab === 'Headers'">
+                        <div v-for="(val, key, i) in currentHeaders" :key="key" class="flex items-center gap-2 mb-1">
+                            <input v-model="currentHeaders[key]" class="flex-1 border rounded px-2 py-1 text-xs font-mono" placeholder="值">
+                            <span class="text-slate-400 text-xs">:</span>
+                            <input :value="key" @change="updateHeaderKey(i, $event.target.value)" class="flex-1 border rounded px-2 py-1 text-xs font-mono" placeholder="Header 名">
+                            <button @click="removeHeader(key)" class="text-slate-400 hover:text-red-500">✕</button>
+                        </div>
+                        <button @click="addHeader" class="text-xs text-blue-500">+ 添加 Header</button>
+                    </div>
+
+                    <!-- Body -->
+                    <div v-if="requestTab === 'Body'">
+                        <div class="flex gap-3 mb-2">
+                            <label class="flex items-center gap-1 text-xs">
+                                <input type="radio" v-model="currentBodyType" value="none"> none
+                            </label>
+                            <label class="flex items-center gap-1 text-xs">
+                                <input type="radio" v-model="currentBodyType" value="json"> JSON
+                            </label>
+                            <label class="flex items-center gap-1 text-xs">
+                                <input type="radio" v-model="currentBodyType" value="form"> Form
+                            </label>
+                            <label class="flex items-center gap-1 text-xs">
+                                <input type="radio" v-model="currentBodyType" value="raw"> Raw
+                            </label>
+                        </div>
+                        <textarea v-if="currentBodyType !== 'none'" v-model="currentBody"
+                                  class="w-full border rounded px-3 py-2 text-xs font-mono h-20 resize-none"
+                                  :placeholder="currentBodyType === 'json' ? '{\n  \"key\": \"value\"\n}' : 'Request body...'"></textarea>
+                    </div>
+
+                    <!-- Auth -->
+                    <div v-if="requestTab === 'Auth'" class="space-y-3">
+                        <div class="flex gap-3">
+                            <label v-for="type in ['none', 'bearer', 'basic', 'apikey']" :key="type" class="flex items-center gap-1 text-xs">
+                                <input type="radio" v-model="currentAuthType" :value="type"> {{ type }}
+                            </label>
+                        </div>
+                        <div v-if="currentAuthType === 'bearer'" class="flex gap-2">
+                            <input v-model="authConfig.token" class="flex-1 border rounded px-2 py-1 text-xs" placeholder="Bearer Token">
+                        </div>
+                        <div v-if="currentAuthType === 'basic'" class="flex gap-2">
+                            <input v-model="authConfig.username" class="flex-1 border rounded px-2 py-1 text-xs" placeholder="Username">
+                            <input v-model="authConfig.password" type="password" class="flex-1 border rounded px-2 py-1 text-xs" placeholder="Password">
+                        </div>
+                        <div v-if="currentAuthType === 'apikey'" class="flex gap-2">
+                            <input v-model="authConfig.keyName" class="w-32 border rounded px-2 py-1 text-xs" placeholder="Key Name">
+                            <input v-model="authConfig.keyValue" class="flex-1 border rounded px-2 py-1 text-xs" placeholder="Key Value">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Response Panel -->
+                <div class="flex-1 overflow-hidden flex flex-col">
+                    <div class="bg-white border-b px-4 py-2 flex items-center gap-4 flex-shrink-0">
+                        <span class="text-sm font-medium text-slate-600">响应</span>
+                        <div v-if="response" class="flex items-center gap-3 text-xs">
+                            <span :class="getStatusClass(response.status_code)" class="font-bold">{{ response.status_code }} {{ getStatusText(response.status_code) }}</span>
+                            <span class="text-slate-400">{{ response.duration_ms }}ms</span>
+                            <span class="text-slate-400">{{ formatSize(response.body_size) }}</span>
+                        </div>
+                        <div class="flex-1"></div>
+                        <div class="flex gap-1">
+                            <button v-for="tab in ['Body', 'Headers', 'Info']" :key="tab"
+                                    @click="responseTab = tab"
+                                    :class="responseTab === tab ? 'bg-slate-100 font-medium' : 'text-slate-500'"
+                                    class="px-3 py-1 text-xs rounded">
+                                {{ tab }}
+                            </button>
+                        </div>
+                        <button v-if="response" @click="copyResponse" class="text-xs text-slate-400 hover:text-slate-600">📋 复制</button>
+                        <button v-if="response" @click="prettyPrint = !prettyPrint" class="text-xs text-slate-400 hover:text-slate-600">{{ prettyPrint ? 'Raw' : '格式化' }}</button>
+                    </div>
+
+                    <div class="flex-1 overflow-auto p-4 bg-slate-50">
+                        <div v-if="loading" class="text-center py-10">
+                            <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500 mx-auto"></div>
+                            <p class="text-slate-500 mt-2 text-sm">发送请求中...</p>
+                        </div>
+                        <div v-else-if="error" class="text-center py-10">
+                            <p class="text-red-500">{{ error }}</p>
+                        </div>
+                        <div v-else-if="!response" class="text-center py-10 text-slate-400">
+                            <p>发送请求查看响应</p>
+                            <p class="text-xs mt-1">按 Enter 或点击「发送」</p>
+                        </div>
+                        <div v-else>
+                            <!-- Response Body -->
+                            <div v-if="responseTab === 'Body'" class="bg-white rounded-lg border p-4">
+                                <pre class="text-sm font-mono overflow-auto max-h-[calc(100vh-350px)]">{{ prettyPrint ? syntaxHighlight(response.body) : response.body }}</pre>
+                            </div>
+                            <!-- Response Headers -->
+                            <div v-if="responseTab === 'Headers'" class="bg-white rounded-lg border p-4">
+                                <table class="w-full text-xs">
+                                    <tr v-for="(val, key) in response.headers" :key="key" class="border-b">
+                                        <td class="py-1 pr-4 font-mono text-blue-600">{{ key }}</td>
+                                        <td class="py-1 font-mono text-slate-600">{{ val }}</td>
+                                    </tr>
+                                </table>
+                            </div>
+                            <!-- Response Info -->
+                            <div v-if="responseTab === 'Info'" class="bg-white rounded-lg border p-4 text-sm">
+                                <div class="grid grid-cols-2 gap-4">
+                                    <div><span class="text-slate-500">Status:</span> <span :class="getStatusClass(response.status_code)">{{ response.status_code }}</span></div>
+                                    <div><span class="text-slate-500">Time:</span> {{ response.duration_ms }}ms</div>
+                                    <div><span class="text-slate-500">Size:</span> {{ formatSize(response.body_size) }}</div>
+                                    <div><span class="text-slate-500">History ID:</span> #{{ response.history_id }}</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </main>
+        </div>
+
+        <!-- Modals -->
+        
+        <!-- Save Request -->
+        <div v-if="showSaveModal" class="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50" @click.self="showSaveModal = false">
+            <div class="bg-white rounded-xl w-full max-w-sm p-6 shadow-2xl">
+                <h3 class="text-lg font-semibold mb-4">保存请求</h3>
+                <input v-model="saveName" class="w-full border rounded-lg px-3 py-2 mb-3" placeholder="请求名称">
+                <select v-model="saveCollectionId" class="w-full border rounded-lg px-3 py-2 mb-4">
+                    <option :value="null">无集合</option>
+                    <option v-for="c in collections" :key="c.id" :value="c.id">{{ c.name }}</option>
+                </select>
+                <div class="flex gap-3">
+                    <button @click="showSaveModal = false" class="flex-1 border rounded-lg py-2">取消</button>
+                    <button @click="confirmSave" class="flex-1 bg-blue-500 text-white rounded-lg py-2">保存</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- New Collection -->
+        <div v-if="showNewCollection" class="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50" @click.self="showNewCollection = false">
+            <div class="bg-white rounded-xl w-full max-w-sm p-6 shadow-2xl">
+                <h3 class="text-lg font-semibold mb-4">新建集合</h3>
+                <input v-model="newCollName" class="w-full border rounded-lg px-3 py-2 mb-3" placeholder="集合名称">
+                <textarea v-model="newCollDesc" class="w-full border rounded-lg px-3 py-2 mb-4 h-20" placeholder="描述（可选）"></textarea>
+                <div class="flex gap-3">
+                    <button @click="showNewCollection = false" class="flex-1 border rounded-lg py-2">取消</button>
+                    <button @click="createCollection" class="flex-1 bg-blue-500 text-white rounded-lg py-2">创建</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- New Mock -->
+        <div v-if="showNewMock" class="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50" @click.self="showNewMock = false">
+            <div class="bg-white rounded-xl w-full max-w-md p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+                <h3 class="text-lg font-semibold mb-4">新建 Mock 规则</h3>
+                <div class="space-y-3">
+                    <input v-model="newMock.name" class="w-full border rounded-lg px-3 py-2" placeholder="规则名称">
+                    <div class="flex gap-2">
+                        <select v-model="newMock.method" class="border rounded-lg px-2 py-2">
+                            <option v-for="m in ['GET','POST','PUT','DELETE','PATCH','ANY']" :key="m">{{ m }}</option>
+                        </select>
+                        <input v-model="newMock.path_pattern" class="flex-1 border rounded-lg px-3 py-2 font-mono" placeholder="/api/users">
+                    </div>
+                    <div class="flex gap-3">
+                        <select v-model="newMock.match_type" class="border rounded-lg px-2 py-2 text-sm">
+                            <option value="exact">精确匹配</option>
+                            <option value="prefix">前缀匹配</option>
+                            <option value="regex">正则匹配</option>
+                            <option value="contains">包含匹配</option>
+                        </select>
+                        <input v-model.number="newMock.response_status" type="number" class="w-24 border rounded-lg px-2 py-2" placeholder="200">
+                        <input v-model.number="newMock.delay_ms" type="number" class="w-28 border rounded-lg px-2 py-2" placeholder="延迟 ms">
+                    </div>
+                    <textarea v-model="newMock.response_body" class="w-full border rounded-lg px-3 py-2 h-40 font-mono text-xs" placeholder='{"message": "Hello", "data": {{randomInt}}}'></textarea>
+                    <p class="text-xs text-slate-500">变量: {{timestamp}} {{uuid}} {{randomInt}} {{date}} {{datetime}}</p>
+                </div>
+                <div class="flex gap-3 mt-6">
+                    <button @click="showNewMock = false" class="flex-1 border rounded-lg py-2">取消</button>
+                    <button @click="createMock" class="flex-1 bg-blue-500 text-white rounded-lg py-2">创建</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- New Environment -->
+        <div v-if="showNewEnv" class="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50" @click.self="showNewEnv = false">
+            <div class="bg-white rounded-xl w-full max-w-sm p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+                <h3 class="text-lg font-semibold mb-4">{{ editingEnv ? '编辑环境' : '新建环境' }}</h3>
+                <input v-model="newEnvName" class="w-full border rounded-lg px-3 py-2 mb-3" placeholder="环境名称 (dev/test/prod)">
+                <div class="text-xs text-slate-500 mb-2">变量</div>
+                <div v-for="(val, key, i) in newEnvVars" :key="i" class="flex items-center gap-2 mb-1">
+                    <input v-model="newEnvVars[key]" class="flex-1 border rounded px-2 py-1 text-xs" placeholder="值">
+                    <span class="text-slate-400 text-xs">=</span>
+                    <input :value="key" @change="updateEnvVarKey(i, $event.target.value)" class="flex-1 border rounded px-2 py-1 text-xs" placeholder="变量名">
+                    <button @click="removeEnvVar(key)" class="text-slate-400">✕</button>
+                </div>
+                <button @click="addEnvVar" class="text-xs text-blue-500 mb-3">+ 添加变量</button>
+                <div class="flex items-center gap-2 mb-4">
+                    <input type="checkbox" v-model="newEnvActive" id="envActive">
+                    <label for="envActive" class="text-sm">设为激活环境</label>
+                </div>
+                <div class="flex gap-3">
+                    <button @click="showNewEnv = false" class="flex-1 border rounded-lg py-2">取消</button>
+                    <button @click="createEnvironment" class="flex-1 bg-blue-500 text-white rounded-lg py-2">保存</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- History Detail -->
+        <div v-if="historyDetail" class="fixed inset-0 bg-black/50 flex items-start justify-center pt-10 p-4 z-50 overflow-auto"
+             @click.self="historyDetail = null">
+            <div class="bg-white rounded-xl w-full max-w-3xl shadow-2xl max-h-[85vh] flex flex-col">
+                <div class="p-4 border-b flex items-center justify-between">
+                    <div class="flex items-center gap-3">
+                        <span :class="'method-' + historyDetail.method.toLowerCase()" class="font-bold">{{ historyDetail.method }}</span>
+                        <code class="text-sm">{{ historyDetail.url }}</code>
+                    </div>
+                    <div class="flex items-center gap-3">
+                        <span :class="getStatusClass(historyDetail.status_code)" class="font-bold">{{ historyDetail.status_code }}</span>
+                        <span class="text-sm text-slate-500">{{ historyDetail.duration_ms }}ms</span>
+                        <button @click="loadFromHistory" class="bg-blue-500 text-white px-3 py-1 rounded text-sm">重新发送</button>
+                        <button @click="historyDetail = null" class="text-2xl text-slate-400">&times;</button>
+                    </div>
+                </div>
+                <div class="p-4 flex-1 overflow-auto">
+                    <pre class="text-xs font-mono bg-slate-50 p-3 rounded">{{ historyDetail.response_body }}</pre>
+                </div>
+            </div>
+        </div>
+
+        <!-- Toast -->
+        <div v-if="toast" class="fixed bottom-4 right-4 text-white px-5 py-2 rounded-lg shadow-lg z-50"
+             :class="toast.type === 'success' ? 'bg-green-500' : 'bg-red-500'">
+            {{ toast.message }}
+        </div>
+    </div>
+
+    <script>
+    const { createApp, ref, computed, onMounted, watch } = Vue;
+
+    createApp({
+        setup() {
+            const API = 'http://localhost:8030/api';
+            const methods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'];
+            
+            const sidebarTab = ref('Collections');
+            const requestTab = ref('Params');
+            const responseTab = ref('Body');
+            
+            const currentMethod = ref('GET');
+            const currentUrl = ref('');
+            const currentParams = ref({});
+            const currentHeaders = ref({});
+            const currentBody = ref('');
+            const currentBodyType = ref('none');
+            const currentAuthType = ref('none');
+            const authConfig = ref({});
+            
+            const response = ref(null);
+            const loading = ref(false);
+            const error = ref(null);
+            const connected = ref(true);
+            const prettyPrint = ref(true);
+            
+            const collections = ref([]);
+            const history = ref([]);
+            const mockRules = ref([]);
+            const environments = ref([]);
+            const stats = ref(null);
+            const expandedCollections = ref([]);
+            const collectionRequests = ref({});
+            
+            const showSaveModal = ref(false);
+            const showNewCollection = ref(false);
+            const showNewMock = ref(false);
+            const showNewEnv = ref(false);
+            const historyDetail = ref(null);
+            
+            const saveName = ref('');
+            const saveCollectionId = ref(null);
+            const newCollName = ref('');
+            const newCollDesc = ref('');
+            const newMock = ref({ method: 'GET', path_pattern: '/', match_type: 'exact', response_status: 200, delay_ms: 0, response_body: '{}' });
+            const newEnvName = ref('');
+            const newEnvVars = ref({});
+            const newEnvActive = ref(false);
+            const editingEnv = ref(null);
+            
+            const toast = ref(null);
+
+            // ============ API ============
+
+            const loadCollections = async () => {
+                try {
+                    collections.value = await fetchJson(`${API}/collections`);
+                } catch(e) { console.error(e); }
+            };
+
+            const loadHistory = async () => {
+                try {
+                    history.value = await fetchJson(`${API}/history?limit=50`);
+                } catch(e) { console.error(e); }
+            };
+
+            const loadHistoryDetail = async (id) => {
+                try {
+                    historyDetail.value = await fetchJson(`${API}/history/${id}`);
+                } catch(e) { console.error(e); }
+            };
+
+            const loadMockRules = async () => {
+                try {
+                    mockRules.value = await fetchJson(`${API}/mocks`);
+                } catch(e) { console.error(e); }
+            };
+
+            const loadEnvironments = async () => {
+                try {
+                    environments.value = await fetchJson(`${API}/environments`);
+                } catch(e) { console.error(e); }
+            };
+
+            const loadStats = async () => {
+                try {
+                    stats.value = await fetchJson(`${API}/stats`);
+                } catch(e) { console.error(e); }
+            };
+
+            const seed = async () => {
+                try {
+                    await fetch(`${API}/seed`, { method: 'POST' });
+                } catch(e) { console.error(e); }
+            };
+
+            const fetchJson = async (url, options = {}) => {
+                const r = await fetch(url, options);
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                return r.json();
+            };
+
+            // ============ Actions ============
+
+            const sendRequest = async () => {
+                if (!currentUrl.value) return;
+                loading.value = true;
+                error.value = null;
+                response.value = null;
+                
+                // 构建 params
+                const params = {};
+                Object.entries(currentParams.value).forEach(([k, v]) => { if (k && v) params[k] = v; });
+                
+                // 构建 headers
+                const headers = {};
+                Object.entries(currentHeaders.value).forEach(([k, v]) => { if (k && v) headers[k] = v; });
+                
+                try {
+                    const res = await fetch(`${API}/proxy`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            method: currentMethod.value,
+                            url: currentUrl.value,
+                            headers,
+                            params,
+                            body_type: currentBodyType.value,
+                            body: currentBody.value,
+                            auth_type: currentAuthType.value,
+                            auth_config: authConfig.value,
+                        })
+                    });
+                    
+                    response.value = await res.json();
+                    loadHistory();
+                    loadStats();
+                    
+                    if (response.value.status_code >= 400) {
+                        error.value = `HTTP ${response.value.status_code}`;
+                    }
+                } catch(e) {
+                    error.value = e.message;
+                }
+                loading.value = false;
+            };
+
+            const loadRequest = (req) => {
+                currentMethod.value = req.method;
+                currentUrl.value = req.url;
+                currentParams.value = req.params || {};
+                currentHeaders.value = req.headers || {};
+                currentBody.value = req.body || '';
+                currentBodyType.value = req.body_type || 'none';
+                currentAuthType.value = req.auth_type || 'none';
+                authConfig.value = req.auth_config || {};
+                saveName.value = req.name;
+                saveCollectionId.value = req.collection_id;
+            };
+
+            const loadFromHistory = () => {
+                if (!historyDetail.value) return;
+                const h = historyDetail.value;
+                currentMethod.value = h.method;
+                currentUrl.value = h.url;
+                currentHeaders.value = h.request_headers || {};
+                currentBody.value = h.request_body || '';
+                currentBodyType.value = h.request_body ? 'raw' : 'none';
+                currentAuthType.value = 'none';
+                historyDetail.value = null;
+            };
+
+            const saveRequest = () => {
+                if (!currentUrl.value) return;
+                saveName.value = currentUrl.value.split('/').pop() || '未命名请求';
+                showSaveModal.value = true;
+            };
+
+            const confirmSave = async () => {
+                try {
+                    await fetch(`${API}/requests`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            name: saveName.value,
+                            collection_id: saveCollectionId.value,
+                            method: currentMethod.value,
+                            url: currentUrl.value,
+                            headers: currentHeaders.value,
+                            params: currentParams.value,
+                            body_type: currentBodyType.value,
+                            body: currentBody.value,
+                            auth_type: currentAuthType.value,
+                            auth_config: authConfig.value,
+                        })
+                    });
+                    showSaveModal.value = false;
+                    loadCollections();
+                    showToast('已保存', 'success');
+                } catch(e) {
+                    showToast('保存失败', 'error');
+                }
+            };
+
+            const createCollection = async () => {
+                if (!newCollName.value) return;
+                try {
+                    await fetch(`${API}/collections`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name: newCollName.value, description: newCollDesc.value })
+                    });
+                    showNewCollection.value = false;
+                    newCollName.value = '';
+                    newCollDesc.value = '';
+                    loadCollections();
+                    showToast('集合已创建', 'success');
+                } catch(e) { showToast('创建失败', 'error'); }
+            };
+
+            const toggleCollection = (id) => {
+                const idx = expandedCollections.value.indexOf(id);
+                if (idx === -1) {
+                    expandedCollections.value.push(id);
+                    loadCollectionRequests(id);
+                } else {
+                    expandedCollections.value.splice(idx, 1);
+                }
+            };
+
+            const loadCollectionRequests = async (collId) => {
+                if (collectionRequests.value[collId]) return;
+                try {
+                    collectionRequests.value[collId] = await fetchJson(`${API}/requests?collection_id=${collId}`);
+                } catch(e) { console.error(e); }
+            };
+
+            const getCollectionRequests = (collId) => collectionRequests.value[collId] || [];
+
+            const createMock = async () => {
+                if (!newMock.value.name || !newMock.value.path_pattern) return;
+                try {
+                    await fetch(`${API}/mocks`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(newMock.value)
+                    });
+                    showNewMock.value = false;
+                    newMock.value = { method: 'GET', path_pattern: '/', match_type: 'exact', response_status: 200, delay_ms: 0, response_body: '{}' };
+                    loadMockRules();
+                    showToast('Mock 规则已创建', 'success');
+                } catch(e) { showToast('创建失败', 'error'); }
+            };
+
+            const toggleMock = async (mock) => {
+                try {
+                    await fetch(`${API}/mocks/${mock.id}`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ is_active: mock.is_active ? 0 : 1 })
+                    });
+                    loadMockRules();
+                } catch(e) { console.error(e); }
+            };
+
+            const createEnvironment = async () => {
+                if (!newEnvName.value) return;
+                const payload = { name: newEnvName.value, variables: newEnvVars.value, is_active: newEnvActive.value };
+                try {
+                    if (editingEnv.value) {
+                        await fetch(`${API}/environments/${editingEnv.value}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    } else {
+                        await fetch(`${API}/environments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    }
+                    showNewEnv.value = false;
+                    editingEnv.value = null;
+                    newEnvName.value = '';
+                    newEnvVars.value = {};
+                    newEnvActive.value = false;
+                    loadEnvironments();
+                    showToast('环境已保存', 'success');
+                } catch(e) { showToast('保存失败', 'error'); }
+            };
+
+            const editEnv = (env) => {
+                editingEnv.value = env.id;
+                newEnvName.value = env.name;
+                newEnvVars.value = { ...env.variables };
+                newEnvActive.value = !!env.is_active;
+                showNewEnv.value = true;
+            };
+
+            const setActiveEnv = async (env) => {
+                try {
+                    await fetch(`${API}/environments/${env.id}`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name: env.name, variables: env.variables, is_active: true })
+                    });
+                    loadEnvironments();
+                    showToast(`已切换到 ${env.name}`, 'success');
+                } catch(e) { showToast('切换失败', 'error'); }
+            };
+
+            // Params helpers
+            const addParam = () => { const k = `param_${Date.now()}`; currentParams.value[k] = ''; };
+            const removeParam = (k) => { delete currentParams.value[k]; };
+            const updateParamKey = (i, newKey) => {
+                const entries = Object.entries(currentParams.value);
+                const [val] = entries.splice(i, 1);
+                delete currentParams.value[val[0]];
+                currentParams.value[newKey] = val[1];
+            };
+
+            const addHeader = () => { const k = `Header_${Date.now()}`; currentHeaders.value[k] = ''; };
+            const removeHeader = (k) => { delete currentHeaders.value[k]; };
+            const updateHeaderKey = (i, newKey) => {
+                const entries = Object.entries(currentHeaders.value);
+                const [val] = entries.splice(i, 1);
+                delete currentHeaders.value[val[0]];
+                currentHeaders.value[newKey] = val[1];
+            };
+
+            const addEnvVar = () => { const k = `VAR_${Date.now()}`; newEnvVars.value[k] = ''; };
+            const removeEnvVar = (k) => { delete newEnvVars.value[k]; };
+            const updateEnvVarKey = (i, newKey) => {
+                const entries = Object.entries(newEnvVars.value);
+                const [val] = entries.splice(i, 1);
+                delete newEnvVars.value[val[0]];
+                newEnvVars.value[newKey] = val[1];
+            };
+
+            // ============ Utilities ============
+
+            const getStatusClass = (code) => {
+                if (!code) return '';
+                if (code >= 200 && code < 300) return 'status-2xx';
+                if (code >= 300 && code < 400) return 'status-3xx';
+                if (code >= 400 && code < 500) return 'status-4xx';
+                return 'status-5xx';
+            };
+
+            const getStatusText = (code) => {
+                const texts = { 200: 'OK', 201: 'Created', 204: 'No Content', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error' };
+                return texts[code] || '';
+            };
+
+            const formatSize = (bytes) => {
+                if (!bytes) return '0 B';
+                if (bytes < 1024) return `${bytes} B`;
+                if (bytes < 1024 * 1024) return `${(bytes/1024).toFixed(1)} KB`;
+                return `${(bytes/1024/1024).toFixed(1)} MB`;
+            };
+
+            const syntaxHighlight = (text) => {
+                if (!text) return '';
+                try {
+                    const obj = JSON.parse(text);
+                    return JSON.stringify(obj, null, 2)
+                        .replace(/(".*?")\s*:/g, '<span class="json-key">$1</span>:')
+                        .replace(/:\s*(".*?")/g, ': <span class="json-string">$1</span>')
+                        .replace(/:\s*(\d+\.?\d*)/g, ': <span class="json-number">$1</span>')
+                        .replace(/:\s*(true|false)/g, ': <span class="json-boolean">$1</span>')
+                        .replace(/:\s*(null)/g, ': <span class="json-null">$1</span>');
+                } catch { return text; }
+            };
+
+            const copyResponse = async () => {
+                if (!response.value) return;
+                await navigator.clipboard.writeText(response.value.body);
+                showToast('已复制', 'success');
+            };
+
+            const showToast = (message, type = 'success') => {
+                toast.value = { message, type };
+                setTimeout(() => { toast.value = null; }, 2000);
+            };
+
+            const activeEnv = computed(() => environments.value.find(e => e.is_active));
+
+            onMounted(async () => {
+                await seed();
+                await Promise.all([
+                    loadCollections(),
+                    loadHistory(),
+                    loadMockRules(),
+                    loadEnvironments(),
+                    loadStats(),
+                ]);
+            });
+
+            return {
+                API, methods,
+                sidebarTab, requestTab, responseTab,
+                currentMethod, currentUrl, currentParams, currentHeaders,
+                currentBody, currentBodyType, currentAuthType, authConfig,
+                response, loading, error, connected, prettyPrint,
+                collections, history, mockRules, environments, stats, expandedCollections,
+                showSaveModal, showNewCollection, showNewMock, showNewEnv, historyDetail,
+                saveName, saveCollectionId, newCollName, newCollDesc, newMock,
+                newEnvName, newEnvVars, newEnvActive, editingEnv,
+                toast, activeEnv,
+                sendRequest, loadRequest, loadFromHistory, saveRequest, confirmSave,
+                createCollection, toggleCollection, getCollectionRequests, loadCollectionRequests,
+                createMock, toggleMock, createEnvironment, editEnv, setActiveEnv,
+                addParam, removeParam, updateParamKey, addHeader, removeHeader, updateHeaderKey,
+                addEnvVar, removeEnvVar, updateEnvVarKey,
+                loadHistory, loadHistoryDetail,
+                getStatusClass, getStatusText, formatSize, syntaxHighlight, copyResponse,
+                showToast
+            };
+        }
+    }).mount('#app');
+    </script>
+</body>
+</html>
